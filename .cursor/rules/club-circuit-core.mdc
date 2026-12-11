@@ -1,0 +1,24 @@
+---
+description: Club Circuit Core handover rules
+alwaysApply: true
+---
+# Club Circuit Core: rules for Cursor
+
+Read `AGENTS.md`, `PROJECT-CONTEXT.md` and `HANDOVER.md` first. `AGENTS.md` holds the platform rules and takes precedence.
+
+## Layout
+- `apps/club-circuit-core/`: browser app, plain ES modules, no bundler, no packages, no CDNs/external requests.
+- `server.js`: dependency-free Node server (static files, `/health`, `/api/state`, `/api/ops`, `/api/status`, `/api/send`).
+- `sync.js` (server) and `apps/club-circuit-core/remote.js` (browser) both contain the change-op logic (`set`, `unset`, `upsert`, `del`). Change one, change the other.
+- Data: one JSON file (`state.json`) in `/data` (deployed) or `./data` (local). No database, no Redis. Run a single replica.
+
+## Constraints
+- Node 24 only; port from `process.env.PORT` (local default 4747, deployed 5000). Keep `/health` returning 200 without auth.
+- Secrets only from `process.env`; names in `.env.example`; never commit values or `.env.local`.
+- The page's `window.vibeops` is provided by VibeOps (preview) or by the local shim injected in `server.js`. Without `window.vibeops.preview`, the app uses the shared server data and never sample data.
+- Writes are enforced server-side by role (Admin / Ops write, others read-only; only Admins change Admins).
+- Do not add Salesforce, Databricks, SharePoint or OneDrive code unless asked; the skills in `skills/` are there for that case.
+- Keep `README.md` (overview, tech stack, Mermaid flow, owner, local dev) and `infra-manifest.json` (only `keyvault`) up to date.
+
+## Run locally
+`cp .env.example .env.local`, set `DEV_USER_EMAIL=you@etoro.com`, then `npm start` (http://localhost:4747). Export the vars before starting (e.g. `node --env-file=.env.local server.js`).

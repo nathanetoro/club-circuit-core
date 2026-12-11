@@ -1,0 +1,11 @@
+.env
+.env.local
+.env*.local
+*.env
+dev.db
+dev.db-journal
+*.db
+*.db-journal
+data/
+data/app-secrets.json
+node_modules

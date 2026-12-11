@@ -1,0 +1,34 @@
+# Version control
+.git
+.gitignore
+
+# Docs / local artifacts
+README.md
+*.log
+.DS_Store
+
+# Node.js
+node_modules
+.next
+dist
+
+# Python
+__pycache__
+*.pyc
+.venv
+venv
+
+# Env and secrets
+.env
+.env.local
+.env*.local
+*.env
+
+# Local shared data file
+data
+
+# Local database
+dev.db
+dev.db-journal
+*.db
+*.db-journal

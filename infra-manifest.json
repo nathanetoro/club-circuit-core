@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "resources": {
+    "keyvault": {
+      "enabled": true,
+      "reason": "Stores the app secrets (WhatsApp and Twilio credentials, MESSAGING_LIVE) and the OAuth client secrets of the selected connections. The Container App injects them as Key Vault secretRefs; never as plaintext env literals."
+    }
+  }
+}

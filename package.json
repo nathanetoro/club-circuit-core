@@ -1,0 +1,15 @@
+{
+  "name": "club-circuit-core",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Event operations console: guests, experiences, transport, run of show, checklists and guest messaging.",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --env-file-if-exists=.env.local server.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {}
+}

@@ -6,7 +6,8 @@
   "description": "Event operations console: guests, experiences, transport, run of show, checklists and guest messaging.",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --env-file-if-exists=.env.local server.js"
+    "dev": "node --env-file-if-exists=.env.local server.js",
+    "test": "node --test tests/*.test.mjs"
   },
   "engines": {
     "node": ">=24"

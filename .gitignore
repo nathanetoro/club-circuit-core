@@ -8,4 +8,5 @@ dev.db-journal
 *.db-journal
 data/
 data/app-secrets.json
+.pglite/
 node_modules

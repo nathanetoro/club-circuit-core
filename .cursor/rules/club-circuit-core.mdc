@@ -7,10 +7,11 @@ alwaysApply: true
 Read `AGENTS.md`, `PROJECT-CONTEXT.md` and `HANDOVER.md` first. `AGENTS.md` holds the platform rules and takes precedence.
 
 ## Layout
-- `apps/club-circuit-core/`: browser app, plain ES modules, no bundler, no packages, no CDNs/external requests.
-- `server.js`: dependency-free Node server (static files, `/health`, `/api/state`, `/api/ops`, `/api/status`, `/api/send`).
+- `apps/club-circuit-core/`: browser app, plain ES modules, no bundler, no CDNs/external requests.
+- `server.js`: Node server (static files, `/health`, `/api/state`, `/api/ops`, `/api/status`, `/api/send`).
+- `db.js`: Postgres (`pg`) when `DATABASE_URL` is set, PGlite (`@electric-sql/pglite`) locally in `.pglite/` (or `DATA_DIR` in tests). Schema migrations live in `migrations/` and run via `scripts/migrate.mjs`.
 - `sync.js` (server) and `apps/club-circuit-core/remote.js` (browser) both contain the change-op logic (`set`, `unset`, `upsert`, `del`). Change one, change the other.
-- Data: one JSON file (`state.json`) in `/data` (deployed) or `./data` (local). No database, no Redis. Run a single replica.
+- Data: stored in Postgres (`app_state` table, declared in `cursor-app.json` and `migrations/001_create_state.sql`). No Redis.
 
 ## Constraints
 - Node 24 only; port from `process.env.PORT` (local default 4747, deployed 5000). Keep `/health` returning 200 without auth.

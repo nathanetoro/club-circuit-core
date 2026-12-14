@@ -3,76 +3,57 @@
 //   POST /api/ops            apply a list of small changes to the shared data
 //   GET  /api/status         which message providers have their secrets set
 //   POST /api/send           send one WhatsApp or SMS message through the provider
-// The shared data is one JSON file on the platform's persistent volume (/data). It is not a database:
-// run a single replica. Secrets come from environment variables only (see .env.example); nothing
+// The shared data lives in Postgres (via DATABASE_URL when published, or local PGlite in .pglite/).
+// Secrets come from environment variables only (see .env.example); nothing
 // is logged but status codes and the start of a provider's error text, never a token.
 import { createServer } from 'node:http';
-import { readFileSync, statSync, existsSync } from 'node:fs';
-import { readFile, writeFile, rename, mkdir, copyFile, stat } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { applyOps, validateOps, canon } from './sync.js';
+import { getIdentity } from './cursor/identity.js';
+import { sql } from './db.js';
 
 const PORT = Number(process.env.PORT || 4747);
 const HOST = process.env.HOST || '0.0.0.0';
 const env = name => (process.env[name] || '').trim();
 const live = () => env('MESSAGING_LIVE').toLowerCase() === 'true';
 
-const DATA_DIR = env('DATA_DIR') || (existsSync('/data') ? '/data' : join(process.cwd(), 'data'));
-const FILE = join(DATA_DIR, 'state.json');
-const BACKUP = join(DATA_DIR, 'state.bak.json');
-
 /* ---------- Shared data ---------- */
-let store = { version: 0, doc: {} };
-let mtime = 0;
-let loadError = '';
-
-function load() {
-  try {
-    if (!existsSync(FILE)) { store = { version: 0, doc: {} }; mtime = 0; loadError = ''; return; }
-    const m = statSync(FILE).mtimeMs;
-    if (m === mtime && !loadError) return;
-    const j = JSON.parse(readFileSync(FILE, 'utf8'));
-    store = { version: Number(j.version) || 0, doc: j.doc && typeof j.doc === 'object' ? j.doc : {} };
-    mtime = m;
-    loadError = '';
-  } catch (e) {
-    loadError = e.message;
-    console.error('Shared data could not be read:', e.message);
-  }
+async function loadState() {
+  const rows = await sql('select version, doc from app_state where id = 1');
+  if (!rows.length) return { version: 0, doc: {} };
+  const row = rows[0];
+  return {
+    version: Number(row.version) || 0,
+    doc: row.doc && typeof row.doc === 'object' ? row.doc : {}
+  };
 }
 
-let writing = Promise.resolve();
-function persist() {
-  const payload = JSON.stringify({ version: store.version, doc: store.doc });
-  const p = writing.then(async () => {
-    await mkdir(DATA_DIR, { recursive: true });
-    try { // keep a copy of the previous file, refreshed at most every 10 minutes
-      const old = await stat(FILE).catch(() => null);
-      const bak = await stat(BACKUP).catch(() => null);
-      if (old && (!bak || Date.now() - bak.mtimeMs > 600000)) await copyFile(FILE, BACKUP);
-    } catch (e) { console.error('Backup copy failed:', e.message); }
-    const tmp = FILE + '.tmp';
-    await writeFile(tmp, payload);
-    try { await rename(tmp, FILE); } catch (e) { await writeFile(FILE, payload); }
-    mtime = statSync(FILE).mtimeMs;
-  });
-  writing = p.catch(() => {});
+async function saveState(version, doc) {
+  await sql(
+    `insert into app_state (id, version, doc, updated_at)
+     values (1, $1, $2::jsonb, now())
+     on conflict (id) do update
+       set version = excluded.version, doc = excluded.doc, updated_at = now()`,
+    [version, JSON.stringify(doc)]
+  );
+}
+
+let writeQueue = Promise.resolve();
+function withWriteLock(fn) {
+  const p = writeQueue.then(fn);
+  writeQueue = p.catch(() => {});
   return p;
 }
 
 /* ---------- Who is calling ---------- */
-function emailOf(req) {
-  const h = req.headers;
-  let e = String(h['x-ms-client-principal-name'] || '').trim();
-  if (!e && h['x-ms-client-principal']) {
-    try {
-      const p = JSON.parse(Buffer.from(String(h['x-ms-client-principal']), 'base64').toString('utf8'));
-      const c = (p.claims || []).find(x => x.typ === 'preferred_username' || x.typ === 'email' || x.typ === 'upn');
-      e = (c && c.val) || p.userDetails || '';
-    } catch (err) { e = ''; }
-  }
-  if (!e && process.env.PORT !== '5000') e = env('DEV_USER_EMAIL'); // local development only
-  return e.toLowerCase();
+// Only the platform's signed identity counts. Plain identity headers from a browser are never trusted.
+async function emailOf(req) {
+  const viewer = await getIdentity(req);
+  if (viewer.verified && !viewer.simulated && viewer.email) return viewer.email.toLowerCase();
+  if (!DEPLOYED && !env('CURSOR_APP_ID')) return env('DEV_USER_EMAIL').toLowerCase(); // local development only
+  return '';
 }
 
 // admin / ops may write; everyone else reads. An empty team (first start) lets the first writer seed it.
@@ -118,12 +99,15 @@ function readBody(req, limit = 20000) {
 }
 
 /* ---------- Shared data routes ---------- */
-function handleState(req, res, url) {
-  load();
-  if (loadError) return send(res, 503, { detail: 'The stored data could not be read (' + loadError + '). Nothing was changed.' });
+async function handleState(req, res, url) {
+  let state;
+  try { state = await loadState(); } catch (e) {
+    console.error('Shared data could not be read:', e.message);
+    return send(res, 503, { detail: 'The stored data could not be read (' + e.message + '). Nothing was changed.' });
+  }
   const since = url.searchParams.get('since');
-  if (since !== null && Number(since) === store.version) return send(res, 200, { version: store.version, unchanged: true });
-  return send(res, 200, { version: store.version, doc: store.doc });
+  if (since !== null && Number(since) === state.version) return send(res, 200, { version: state.version, unchanged: true });
+  return send(res, 200, { version: state.version, doc: state.doc });
 }
 
 async function handleOps(req, res, email) {
@@ -131,22 +115,28 @@ async function handleOps(req, res, email) {
   try { body = JSON.parse(await readBody(req, 6000000)); } catch (e) { return send(res, 400, { detail: 'The request is not valid JSON.' }); }
   const bad = validateOps(body.ops);
   if (bad) return send(res, 400, { detail: bad });
-  load();
-  if (loadError) return send(res, 503, { detail: 'The stored data could not be read (' + loadError + '). Nothing was changed.' });
-  const role = roleOf(email, store.doc);
-  if (!canWrite(role)) return send(res, 403, { detail: 'Your role is read-only, so your changes were not saved.' });
-  if (!body.ops.length) return send(res, 200, { version: store.version, doc: store.doc });
-  const next = structuredClone(store.doc);
-  try { applyOps(next, body.ops); } catch (e) { return send(res, 400, { detail: 'A change had a bad path.' }); }
-  if (role === 'ops' && adminSet(next) !== adminSet(store.doc)) return send(res, 403, { detail: 'Only Admins can change who is an Admin.' });
-  if (canon(next) !== canon(store.doc)) {
-    store = { version: store.version + 1, doc: next };
-    try { await persist(); } catch (e) {
-      console.error('Shared data write failed:', e.message);
-      return send(res, 500, { detail: 'The data file could not be written (' + e.message + '). The server will retry with the next change.' });
+  return withWriteLock(async () => {
+    let state;
+    try { state = await loadState(); } catch (e) {
+      console.error('Shared data could not be read:', e.message);
+      return send(res, 503, { detail: 'The stored data could not be read (' + e.message + '). Nothing was changed.' });
     }
-  }
-  return send(res, 200, { version: store.version, doc: store.doc });
+    const role = roleOf(email, state.doc);
+    if (!canWrite(role)) return send(res, 403, { detail: 'Your role is read-only, so your changes were not saved.' });
+    if (!body.ops.length) return send(res, 200, { version: state.version, doc: state.doc });
+    const next = structuredClone(state.doc);
+    try { applyOps(next, body.ops); } catch (e) { return send(res, 400, { detail: 'A change had a bad path.' }); }
+    if (role === 'ops' && adminSet(next) !== adminSet(state.doc)) return send(res, 403, { detail: 'Only Admins can change who is an Admin.' });
+    if (canon(next) !== canon(state.doc)) {
+      const nextVersion = state.version + 1;
+      try { await saveState(nextVersion, next); } catch (e) {
+        console.error('Shared data write failed:', e.message);
+        return send(res, 500, { detail: 'The database could not be written (' + e.message + '). The server will retry with the next change.' });
+      }
+      return send(res, 200, { version: nextVersion, doc: next });
+    }
+    return send(res, 200, { version: state.version, doc: state.doc });
+  });
 }
 
 /* ---------- Messaging ---------- */
@@ -183,8 +173,12 @@ async function sendSms(to, body) {
 }
 
 async function handleSend(req, res, email) {
-  load();
-  if (!canWrite(roleOf(email, store.doc))) return send(res, 403, { ok: false, status: 'Failed', detail: 'Your role is read-only, so you cannot send messages.' });
+  let state;
+  try { state = await loadState(); } catch (e) {
+    console.error('Shared data could not be read:', e.message);
+    return send(res, 503, { ok: false, status: 'Failed', detail: 'The stored data could not be read.' });
+  }
+  if (!canWrite(roleOf(email, state.doc))) return send(res, 403, { ok: false, status: 'Failed', detail: 'Your role is read-only, so you cannot send messages.' });
   let msg;
   try { msg = JSON.parse(await readBody(req)); } catch (e) { return send(res, 400, { ok: false, status: 'Failed', detail: 'The request body is not valid JSON.' }); }
   const channel = String(msg.channel || ''), to = String(msg.to || '').trim(), body = String(msg.body || '').trim();
@@ -234,15 +228,13 @@ async function serveStatic(res, pathname) {
   return send(res, 200, data, MIME[ext]);
 }
 
-load();
-
 createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
     const path = url.pathname;
     if (path === '/health') return send(res, 200, { status: 'ok' });
     if (path.startsWith('/api/')) {
-      const email = emailOf(req);
+      const email = await emailOf(req);
       if (!email) return send(res, 401, { ok: false, status: 'Failed', detail: 'You are not signed in. Reload the page.' });
       if (limited(email)) return send(res, 429, { ok: false, status: 'Failed', detail: 'Too many requests. Wait a minute.' });
       if (path === '/api/state' && req.method === 'GET') return handleState(req, res, url);
@@ -261,4 +253,4 @@ createServer(async (req, res) => {
     console.error('Request error', e.message);
     send(res, 500, { ok: false, status: 'Failed', detail: 'Server error.' });
   }
-}).listen(PORT, HOST, () => console.log('listening on http://' + (HOST === '0.0.0.0' ? 'localhost' : HOST) + ':' + PORT + ', data in ' + DATA_DIR));
+}).listen(PORT, HOST, () => console.log('listening on http://' + (HOST === '0.0.0.0' ? 'localhost' : HOST) + ':' + PORT + (env('DATABASE_URL') ? ' (Postgres)' : ' (local PGlite)')));

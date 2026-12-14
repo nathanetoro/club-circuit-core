@@ -77,6 +77,10 @@ const upsertGuest = (id, name) => ({ ops: [{ op: 'upsert', path: ['guests'], ite
 test('health is open and state needs a signed-in user', async () => {
   assert.equal((await call('GET', '/health')).status, 200);
   assert.equal((await call('GET', '/api/state')).status, 401);
+  assert.equal((await call('GET', '/api/me')).status, 401);
+  const me = await call('GET', '/api/me', 'admin@x.com');
+  assert.equal(me.status, 200);
+  assert.equal(me.json.email, 'admin@x.com');
 });
 
 test('a forged signature or a plain identity header is not a signed-in user', async () => {

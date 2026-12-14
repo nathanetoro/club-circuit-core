@@ -12,12 +12,10 @@ export const auth = { email: '', failed: false };
 export async function loadUser() {
   if (isPreview()) return;
   try {
-    const r = await fetch('/.auth/me');
+    const r = await fetch('/api/me');
+    if (!r.ok) { auth.failed = true; return; }
     const j = await r.json();
-    const p = Array.isArray(j) ? j[0] : j;
-    const claims = (p && p.user_claims) || [];
-    const find = t => (claims.find(c => c.typ === t) || {}).val;
-    auth.email = (p && p.user_id) || find('preferred_username') || find('email') || '';
+    auth.email = (j && j.email) || '';
     if (!auth.email) auth.failed = true;
   } catch (e) {
     auth.failed = true;

@@ -11,6 +11,7 @@ import { readFileSync, statSync, existsSync } from 'node:fs';
 import { readFile, writeFile, rename, mkdir, copyFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { applyOps, validateOps, canon } from './sync.js';
+import { getIdentity } from './cursor/identity.js';
 
 const PORT = Number(process.env.PORT || 4747);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -61,18 +62,12 @@ function persist() {
 }
 
 /* ---------- Who is calling ---------- */
-function emailOf(req) {
-  const h = req.headers;
-  let e = String(h['x-ms-client-principal-name'] || '').trim();
-  if (!e && h['x-ms-client-principal']) {
-    try {
-      const p = JSON.parse(Buffer.from(String(h['x-ms-client-principal']), 'base64').toString('utf8'));
-      const c = (p.claims || []).find(x => x.typ === 'preferred_username' || x.typ === 'email' || x.typ === 'upn');
-      e = (c && c.val) || p.userDetails || '';
-    } catch (err) { e = ''; }
-  }
-  if (!e && process.env.PORT !== '5000') e = env('DEV_USER_EMAIL'); // local development only
-  return e.toLowerCase();
+// Only the platform's signed identity counts. Plain identity headers from a browser are never trusted.
+async function emailOf(req) {
+  const viewer = await getIdentity(req);
+  if (viewer.verified && !viewer.simulated && viewer.email) return viewer.email.toLowerCase();
+  if (!DEPLOYED && !env('CURSOR_APP_ID')) return env('DEV_USER_EMAIL').toLowerCase(); // local development only
+  return '';
 }
 
 // admin / ops may write; everyone else reads. An empty team (first start) lets the first writer seed it.
@@ -242,7 +237,7 @@ createServer(async (req, res) => {
     const path = url.pathname;
     if (path === '/health') return send(res, 200, { status: 'ok' });
     if (path.startsWith('/api/')) {
-      const email = emailOf(req);
+      const email = await emailOf(req);
       if (!email) return send(res, 401, { ok: false, status: 'Failed', detail: 'You are not signed in. Reload the page.' });
       if (limited(email)) return send(res, 429, { ok: false, status: 'Failed', detail: 'Too many requests. Wait a minute.' });
       if (path === '/api/state' && req.method === 'GET') return handleState(req, res, url);

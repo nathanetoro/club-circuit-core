@@ -281,10 +281,9 @@ export async function init() {
     const owner = { id: 'u1', name: 'Nathan Rubinsztejn', email: 'nathanru@etoro.com', role: 'Admin', race: 'r1' };
     state.team = [owner];
     try {
-      const r = await fetch('/.auth/me');
-      const j = await r.json();
-      const p = Array.isArray(j) ? j[0] : j;
-      const em = ((p && p.user_id) || '').trim();
+      const r = await fetch('/api/me');
+      const j = r.ok ? await r.json() : null;
+      const em = ((j && j.email) || '').trim();
       if (em && em.toLowerCase() !== owner.email) {
         const nm = em.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
         state.team.push({ id: 'u_' + em.toLowerCase().replace(/[^a-z0-9]/g, ''), name: nm, email: em, role: 'Admin', race: 'r1' });

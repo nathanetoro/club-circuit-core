@@ -75,7 +75,7 @@ const providers = () => ({
 });
 
 const send = (res, code, body, type = 'application/json') => {
-  res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store' });
+  res.writeHead(code, { 'content-type': type, 'cache-control': 'private, no-store' });
   res.end(type === 'application/json' ? JSON.stringify(body) : body);
   // (body may be a Buffer or a string for non-JSON types)
 };
@@ -237,6 +237,7 @@ createServer(async (req, res) => {
       const email = await emailOf(req);
       if (!email) return send(res, 401, { ok: false, status: 'Failed', detail: 'You are not signed in. Reload the page.' });
       if (limited(email)) return send(res, 429, { ok: false, status: 'Failed', detail: 'Too many requests. Wait a minute.' });
+      if (path === '/api/me' && req.method === 'GET') return send(res, 200, { email });
       if (path === '/api/state' && req.method === 'GET') return handleState(req, res, url);
       if (path === '/api/ops' && req.method === 'POST') return handleOps(req, res, email);
       if (path === '/api/status' && req.method === 'GET') return send(res, 200, { ...providers(), live: live() });
